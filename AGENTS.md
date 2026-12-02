@@ -6,8 +6,9 @@ before touching anything. `CONTRIBUTING.md` has the human version of the same ru
 ## What this repo is
 
 - `tvcast/probe/`: finds TVs on the LAN and reports what they speak (`tvprobe`).
-- `tvcast/cast/`: captures the Mac screen and audio, serves it as live MPEG-TS over
-  HTTP, and tells the TV to play the URL (`tvcast`). DLNA is the shipped launcher.
+- `tvcast/cast/`: captures the Mac screen and audio, serves it as a live stream over
+  HTTP, and tells the TV to play the URL (`tvcast`). Shipped launchers: DLNA
+  (MPEG-TS) and Google Cast (`castv2.py`, fragmented MP4). DLNA wins when a TV has both.
 - `hacks/<brand>-<model>/`: per-TV experiments with a mandatory `REPORT.md`.
 - `tests/`: stdlib `unittest`, no network, no ffmpeg. Run:
   `python3 -m unittest discover -s tests -t . -v`
@@ -21,6 +22,8 @@ before touching anything. `CONTRIBUTING.md` has the human version of the same ru
 - A TV in standby or a screensaver accepts a URL and then reports STOPPED for anything.
   Have the human press a button on the remote before you debug the stream.
 - DRM video (Netflix in Safari) captures black. That is not a bug you can fix.
+- Google Cast's Default Media Receiver (a Chrome web app) refuses raw MPEG-TS but plays
+  live fragmented MP4. Cast certificates are self-signed; skipping TLS verification is expected.
 
 ## When working on a hack for a new TV
 

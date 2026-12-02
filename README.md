@@ -8,8 +8,8 @@ Wi-Fi and streams your screen to it in one command.
 
 ```
 $ tvcast
-→ looking for DLNA renderers (4s)…
-→ target: HiDPTAndroid Hi3751V350_DMR at 192.168.1.42
+→ looking for TVs (4s)…
+→ target: HiDPTAndroid Hi3751V350_DMR at 192.168.1.42 via dlna
 → capture: ScreenCaptureKit 1108x720 with system audio
 → serving http://192.168.1.10:8090/screen.ts
 → asking the TV to play (Ctrl-C to stop)
@@ -103,13 +103,17 @@ Old smart TVs cannot accept a screen stream pushed at them, but almost all of th
 
 1. **Probe.** SSDP finds UPnP MediaRenderers and reads their description XML. A device
    only counts if it exposes an AVTransport service, which is what lets us hand it a URL.
-   Routers answer SSDP too; they do not play video.
+   Routers answer SSDP too; they do not play video. At the same time, mDNS finds Google
+   Cast devices with a screen (`_googlecast._tcp`). A TV that speaks both gets DLNA.
 2. **Capture.** A ScreenCaptureKit helper grabs the display and the system audio mix
    (no virtual audio driver) and feeds ffmpeg, which encodes with the hardware
-   VideoToolbox H.264 encoder and AAC into MPEG-TS.
-3. **Serve.** A tiny HTTP server on the Mac streams the MPEG-TS. It answers the TV's
-   `HEAD` request and sends the DLNA transfer headers real TVs insist on.
-4. **Launch.** A DLNA `SetAVTransportURI` plus `Play` tells the TV to fetch the stream.
+   VideoToolbox H.264 encoder and AAC into MPEG-TS for DLNA, or fragmented MP4 for Cast
+   (Cast's Chrome-based receiver refuses raw MPEG-TS).
+3. **Serve.** A tiny HTTP server on the Mac streams it (`/screen.ts` or `/screen.mp4`).
+   It answers the TV's `HEAD` request and sends the DLNA transfer headers real TVs insist on.
+4. **Launch.** DLNA: `SetAVTransportURI` plus `Play`. Google Cast: a TLS connection to
+   port 8009 launches Google's Default Media Receiver and `LOAD`s the URL as a live
+   stream. Either way, the TV fetches the stream itself.
 5. **Watch.** tvcast polls the TV and relaunches if playback drops. Ctrl-C stops the TV,
    the server, and the capture.
 
@@ -153,7 +157,8 @@ mirroring screen anyway.
 
 | Symptom | What it means |
 |---|---|
-| `no DLNA renderer found` | The TV is not on this Wi-Fi, or is in Miracast mode, or has no DLNA renderer (stock Android TV does not). Run `tvprobe` to see what is there. |
+| `no DLNA renderer or Google Cast TV found` | The TV is not on this Wi-Fi, or is in Miracast mode, or speaks neither DLNA nor Google Cast. Run `tvprobe` to see what is there. |
+| `LOAD_FAILED` (Google Cast) | The TV's Cast receiver could not play the stream. Note what `tvprobe` says about the TV and open a TV report. |
 | `TV never fetched http://…` | The TV cannot reach your Mac. Check the macOS firewall (allow incoming for python or ffmpeg), or the Wi-Fi may isolate clients from each other. |
 | `TV fetched the stream … but never reported PLAYING` | The TV is asleep, on a screensaver, or cannot decode the stream. Press a button on the remote. If that is not it, try `--fps 25` or `--bitrate 2M`. |
 | `ffmpeg lists no 'Capture screen' device` | Screen Recording permission is missing for your terminal app. |
