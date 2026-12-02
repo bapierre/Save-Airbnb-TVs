@@ -30,5 +30,25 @@ class TestFindRenderers(unittest.TestCase):
         self.assertEqual(ip.count("."), 3)
 
 
+class TestFindCast(unittest.TestCase):
+    def test_cast_instances_become_targets_named_from_txt(self):
+        browsed = {
+            "Smart-TV-d1a1._googlecast._tcp.local": {
+                "services": {"_googlecast._tcp.local"}, "addresses": {"172.16.1.129"},
+                "port": 8009, "txt": {"fn": "Living Room TV", "md": "Smart TV"}},
+            "Speaker-1._googlecast._tcp.local": {
+                "services": {"_googlecast._tcp.local"}, "addresses": {"172.16.1.50"},
+                "port": 8009, "txt": {"fn": "Kitchen speaker", "md": "Google Home", "ca": "2052"}},
+            "Smart-TV-x._googlecast._tcp.local": {
+                "services": {"_googlecast._tcp.local"}, "addresses": set(), "port": 8009,
+                "txt": {"fn": "No address"}},
+        }
+        with mock.patch.object(discovery.mdns, "browse", return_value=browsed) as browse:
+            targets = discovery.find_cast_devices(timeout=0)
+        self.assertEqual(browse.call_args[1]["services"], ["_googlecast._tcp.local."])
+        self.assertEqual(targets, [Target("172.16.1.129", "Living Room TV", "", kind="cast",
+                                          port=8009)])
+
+
 if __name__ == "__main__":
     unittest.main()

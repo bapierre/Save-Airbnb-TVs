@@ -1,8 +1,9 @@
 import threading
 import unittest
 
-from tvcast.cast.launcher import UpnpError
-from tvcast.cast.session import Target, SelectionError, select_target, Watcher, Session
+from tvcast.cast.launcher import LauncherError, UpnpError
+from tvcast.cast.session import (Target, SelectionError, merge_targets, select_target,
+                                Watcher, Session)
 
 A = Target("192.168.0.115", "HiDPTAndroid", "http://192.168.0.115:25826/c")
 B = Target("192.168.0.50", "Other", "http://192.168.0.50:1/c")
@@ -258,6 +259,38 @@ class TestSession(unittest.TestCase):
         s = self.make(launcher, FakeServer(), threading.Event(), logs=logs)
         self.assertEqual(s.run(), 1)
         self.assertTrue(any("716" in m for m in logs))
+
+
+class TestMergeTargets(unittest.TestCase):
+    def test_dlna_wins_when_a_tv_speaks_both(self):
+        cast_a = Target("192.168.0.115", "HiDPTAndroid", "", kind="cast", port=8009)
+        cast_c = Target("192.168.0.60", "Cast only", "", kind="cast", port=8009)
+        self.assertEqual(merge_targets([A], [cast_a, cast_c]), [A, cast_c])
+
+    def test_via_filters_by_kind(self):
+        cast_a = Target("192.168.0.115", "HiDPTAndroid", "", kind="cast", port=8009)
+        self.assertEqual(merge_targets([A], [cast_a], via="cast"), [cast_a])
+        self.assertEqual(merge_targets([A], [cast_a], via="dlna"), [A])
+
+    def test_selection_error_mentions_both_transports(self):
+        with self.assertRaises(SelectionError) as ctx:
+            select_target([], None)
+        self.assertIn("Google Cast", str(ctx.exception))
+
+
+class TestSessionLauncherErrors(unittest.TestCase):
+    def test_cast_load_failure_is_reported_not_raised(self):
+        class Failing(FakeLauncher):
+            def play(self, url, title="Mac screen"):
+                self.calls.append(("play", url))
+                raise LauncherError("LOAD_FAILED", "receiver could not load the stream")
+        logs = []
+        server = FakeServer()
+        s = Session(Failing(["STOPPED"]), server, "http://m/screen.mp4", logs.append,
+                    threading.Event(), sleep=lambda _: None)
+        self.assertEqual(s.run(), 1)
+        self.assertTrue(server.stopped)
+        self.assertTrue(any("LOAD_FAILED" in m or "could not load" in m for m in logs))
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ Two commands ship in the command-line package:
 | Command | What it does |
 |---|---|
 | `tvprobe` | Scans the network and reports what each TV-looking device speaks: DLNA, Google Cast, AirPlay, Roku, Samsung, ADB, DIAL, plus Wi-Fi Direct groups. |
-| `tvcast` | Captures the screen and system audio, serves it as a live MPEG-TS stream, and tells the TV to play it. DLNA today; more transports on the roadmap. |
+| `tvcast` | Captures the screen and system audio, serves it as a live stream (MPEG-TS for DLNA, fragmented MP4 for Google Cast), and tells the TV to play it. DLNA and Google Cast today; more transports on the roadmap. |
 
 ## Install
 
@@ -58,13 +58,14 @@ Grant it in System Settings, Privacy & Security, then run the command again.
 1. Put the TV on the same Wi-Fi as your Mac (Settings, Network on the TV) and leave it on
    its home screen. Do not open its Miracast or "screen mirroring" mode: that shuts the
    TV's Wi-Fi off to become a Wi-Fi Direct receiver.
-2. Run `tvprobe` to see what the TV speaks. If it lists `dlna`, you are good.
+2. Run `tvprobe` to see what the TV speaks. If it lists `dlna` or `cast`, you are good.
 3. Run `tvcast`. Play your show in a browser. Press Ctrl-C to stop; the TV returns to
    its home screen.
 
 ```
-tvcast                          # auto-pick the only DLNA TV on the network
+tvcast                          # auto-pick the only TV on the network (DLNA, else Google Cast)
 tvcast --to 192.168.1.42        # several TVs, or discovery is flaky
+tvcast --via cast               # force Google Cast (or --via dlna)
 tvcast --quality 1080p          # default is 720p
 tvcast --audio none             # video only
 tvcast --audio "BlackHole"      # use a loopback audio device instead of the helper
@@ -185,6 +186,7 @@ tvprobe --no-wifi              # skip the Wi-Fi Direct scan (slow on macOS)
 | TV | Platform | Transport | Result |
 |---|---|---|---|
 | "Weier" no-name set, HiSilicon Hi3751V350 | Android 9, stagefright player | DLNA | Works with sound. About 2 s latency. Only speaks DLNA (no ADB, Cast or DIAL). Its player gives up if the first byte takes more than a second or two. |
+| TCL Smart TV C06 | Android TV 11, Cast built-in (CrKey 1.56) | Google Cast | Works with sound (slightly out of sync). 2 to 5 s latency. No DLNA. Plays live fragmented MP4, refuses raw MPEG-TS. See `hacks/tcl-c06/`. |
 
 Add yours: open a [TV report](https://github.com/bapierre/Save-Airbnb-TVs/issues/new?template=tv_report.yml)
 or send a pull request with a `hacks/<brand>-<model>/` folder. `CONTRIBUTING.md` explains
@@ -192,7 +194,6 @@ what a report must contain; `tvprobe --report` produces the sanitized fingerprin
 
 ## Roadmap
 
-- Google Cast launcher (default media receiver with the same stream)
 - Roku ECP launcher
 - ADB launcher for Android TVs with debugging enabled (push VLC, fire an intent)
 - TV web browser fallback: an HLS page you type into the TV's browser

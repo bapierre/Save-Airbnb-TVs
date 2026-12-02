@@ -2,7 +2,7 @@
 import time
 from dataclasses import dataclass
 
-from .launcher import UpnpError
+from .launcher import LauncherError
 
 
 @dataclass(frozen=True)
@@ -10,10 +10,22 @@ class Target:
     ip: str
     name: str
     control_url: str
+    kind: str = "dlna"  # or "cast"
+    port: int = 0
 
 
 class SelectionError(Exception):
     pass
+
+
+def merge_targets(dlna, cast, via="auto"):
+    """One target per TV. A TV that speaks both gets DLNA: it is the longer-proven path."""
+    if via == "dlna":
+        return list(dlna)
+    if via == "cast":
+        return list(cast)
+    dlna_ips = {t.ip for t in dlna}
+    return list(dlna) + [t for t in cast if t.ip not in dlna_ips]
 
 
 def select_target(renderers, to):
@@ -22,13 +34,14 @@ def select_target(renderers, to):
             if r.ip == to:
                 return r
         raise SelectionError(
-            f"no DLNA renderer answered at {to}. Is the TV on the same Wi-Fi and on its home "
+            f"no DLNA renderer or Google Cast TV answered at {to}. Is the TV on the same Wi-Fi and on its home "
             "screen (not in Miracast mode)?")
     if not renderers:
-        raise SelectionError("no DLNA renderer found. Run `tvprobe` to see what is on the network.")
+        raise SelectionError("no DLNA renderer or Google Cast TV found. Run `tvprobe` to see "
+                             "what is on the network.")
     if len(renderers) == 1:
         return renderers[0]
-    listing = "\n".join(f"  {r.ip:15}  {r.name}" for r in renderers)
+    listing = "\n".join(f"  {r.ip:15}  {r.kind:5}  {r.name}" for r in renderers)
     raise SelectionError(f"several renderers found; pick one with --to IP:\n{listing}")
 
 
@@ -82,14 +95,14 @@ class Session:
         try:
             self.launcher.play(self.url)
             return True
-        except UpnpError as e:
+        except LauncherError as e:
             if e.code is not None or not self._rediscover():
                 self.log(f"TV refused the stream: {e}")
                 return False
         try:
             self.launcher.play(self.url)
             return True
-        except UpnpError as e:
+        except LauncherError as e:
             self.log(f"TV refused the stream after rediscovery: {e}")
             return False
 
@@ -140,7 +153,7 @@ class Session:
                     try:
                         self.launcher.nudge()
                         self.log("nudged the TV to keep it awake")
-                    except (UpnpError, AttributeError) as e:
+                    except (LauncherError, AttributeError) as e:
                         self.log(f"nudge failed (ignored): {e}")
             self.unknown_streak = self.unknown_streak + 1 if state == "UNKNOWN" else 0
             if self.unknown_streak >= 3 and self._rediscover():
@@ -166,7 +179,7 @@ class Session:
                 self._play()
         try:
             self.launcher.stop()
-        except UpnpError:
+        except LauncherError:
             pass
         self.server.stop()
         return code

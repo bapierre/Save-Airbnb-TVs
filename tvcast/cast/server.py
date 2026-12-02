@@ -1,4 +1,4 @@
-"""HTTP server that streams live MPEG-TS to a DLNA renderer.
+"""HTTP server that streams live MPEG-TS (DLNA) or fragmented MP4 (Cast) to a TV.
 
 What the real TV (Android stagefright) taught us: it sends HEAD first, then a ranged
 GET. It is happy with HTTP/1.0 framing, no Content-Length, no Range support, as long
@@ -7,6 +7,8 @@ as the DLNA transfer headers are present.
 import http.server
 import socketserver
 import threading
+
+from .ffmpeg import CONTAINERS
 
 DLNA_HEADERS = {
     "transferMode.dlna.org": "Streaming",
@@ -33,7 +35,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _send_headers(self):
         self.send_response(200)
-        self.send_header("Content-Type", "video/mpeg")
+        self.send_header("Content-Type", self.server.content_type)
         for k, v in DLNA_HEADERS.items():
             self.send_header(k, v)
         self.send_header("Connection", "close")
@@ -78,10 +80,10 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 class StreamServer:
-    path = "/screen.ts"
-
-    def __init__(self, capture_factory, host="0.0.0.0", port=0, log=None):
+    def __init__(self, capture_factory, host="0.0.0.0", port=0, log=None, container="mpegts"):
         self.capture_factory = capture_factory
+        self.path = "/screen." + CONTAINERS[container]["ext"]
+        self.content_type = CONTAINERS[container]["mime"]
         self.host, self.port, self.log = host, port, log
         self.requests = []
         self._srv = None
@@ -93,6 +95,7 @@ class StreamServer:
         self._srv.requests = self.requests
         self._srv.log = self.log
         self._srv.path = self.path
+        self._srv.content_type = self.content_type
         self.port = self._srv.server_address[1]
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
         self._thread.start()

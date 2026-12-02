@@ -80,5 +80,33 @@ class TestArgv(unittest.TestCase):
         self.assertEqual(argv[argv.index("-framerate") + 1], "25")
 
 
+class TestContainers(unittest.TestCase):
+    def test_default_container_is_live_mpegts(self):
+        argv = ff.build_argv("ffmpeg", ff.avfoundation_inputs(4, None, 30), ff.VideoSpec(), False)
+        self.assertEqual(argv[-3:], ["-f", "mpegts", "-"])
+
+    def test_mp4_container_is_fragmented_for_live_playback(self):
+        spec = ff.VideoSpec(container="mp4")
+        argv = ff.build_argv("ffmpeg", ff.avfoundation_inputs(4, 1, 30), spec, True)
+        self.assertEqual(argv[-3:], ["-f", "mp4", "-"])
+        flags = argv[argv.index("-movflags") + 1].split("+")
+        self.assertIn("empty_moov", flags)
+        self.assertIn("frag_keyframe", flags)
+        self.assertIn("default_base_moof", flags)
+        self.assertIn("-frag_duration", argv)
+        self.assertNotIn("mpegts", argv)
+        self.assertIn("-flush_packets", argv)
+        self.assertIn("-c:a", argv)
+
+    def test_unknown_container_rejected(self):
+        with self.assertRaises(ValueError):
+            ff.build_argv("ffmpeg", [], ff.VideoSpec(container="avi"), False)
+
+    def test_mime_and_extension_per_container(self):
+        self.assertEqual(ff.CONTAINERS["mpegts"]["mime"], "video/mpeg")
+        self.assertEqual(ff.CONTAINERS["mp4"]["mime"], "video/mp4")
+        self.assertEqual(ff.CONTAINERS["mp4"]["ext"], "mp4")
+
+
 if __name__ == "__main__":
     unittest.main()
