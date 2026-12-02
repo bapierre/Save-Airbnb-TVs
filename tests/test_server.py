@@ -87,5 +87,25 @@ class TestStreamServer(unittest.TestCase):
         self.assertEqual(conn.getresponse().status, 404)
 
 
+class TestMp4Server(unittest.TestCase):
+    def test_path_and_content_type_follow_container(self):
+        server = StreamServer(lambda: FakeCapture(b"x" * 100), host="127.0.0.1", port=0,
+                              container="mp4")
+        port = server.start()
+        try:
+            self.assertEqual(server.path, "/screen.mp4")
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/screen.mp4")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.getheader("Content-Type"), "video/mp4")
+            self.assertEqual(resp.read(), b"x" * 100)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/screen.ts")
+            self.assertEqual(conn.getresponse().status, 404)
+        finally:
+            server.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

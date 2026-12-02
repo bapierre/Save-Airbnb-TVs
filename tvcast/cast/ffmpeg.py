@@ -19,6 +19,15 @@ class VideoSpec:
     height: int = 720
     fps: int = 30
     bitrate: str = "3M"
+    container: str = "mpegts"  # "mp4" (fragmented) for Google Cast receivers
+
+
+# What each container is served as. DLNA TVs take MPEG-TS; Cast's web receiver (Chrome)
+# refuses raw TS but plays fragmented MP4 that is still being written.
+CONTAINERS = {
+    "mpegts": {"mime": "video/mpeg", "ext": "ts"},
+    "mp4": {"mime": "video/mp4", "ext": "mp4"},
+}
 
 
 def find_ffmpeg():
@@ -101,6 +110,8 @@ def fit_filter(spec):
 
 
 def build_argv(ffmpeg, inputs, spec, has_audio):
+    if spec.container not in CONTAINERS:
+        raise ValueError(f"unknown container {spec.container!r}")
     argv = [ffmpeg, "-hide_banner", "-loglevel", "warning"]
     if "pipe:0" not in inputs:
         argv.append("-nostdin")
@@ -115,6 +126,12 @@ def build_argv(ffmpeg, inputs, spec, has_audio):
         argv += ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
     else:
         argv += ["-an"]
+    if spec.container == "mp4":
+        # empty_moov writes the header up front so playback can start before the end;
+        # each fragment (keyframe-aligned, at most 0.5 s) is flushed as soon as it closes.
+        argv += ["-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                 "-frag_duration", "500000", "-flush_packets", "1", "-f", "mp4", "-"]
+        return argv
     # Emit TS packets the instant they are ready and never hold frames back to reorder,
     # so nothing waits on our side of the wire. The TV's own prebuffer dominates latency.
     argv += ["-muxdelay", "0", "-muxpreload", "0", "-max_delay", "0", "-flush_packets", "1",

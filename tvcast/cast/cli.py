@@ -5,15 +5,42 @@ import sys
 import threading
 
 from . import capture, discovery, ffmpeg as ff, macaudio, sckcap
-from .launcher import DlnaLauncher
+from .launcher import CastLauncher, DlnaLauncher
 from .server import StreamServer
-from .session import SelectionError, Session, select_target
+from .session import SelectionError, Session, merge_targets, select_target
 
 QUALITY = {"720p": (1280, 720), "1080p": (1920, 1080)}
 
 
 def log(msg):
     print(msg, file=sys.stderr, flush=True)
+
+
+def find_targets(timeout, via):
+    """DLNA (SSDP) and Cast (mDNS) discovery, run side by side so they share the wait."""
+    results = {"dlna": [], "cast": []}
+    jobs = {"dlna": lambda: discovery.find_renderers(timeout),
+            "cast": lambda: discovery.find_cast_devices(timeout)}
+
+    def run(kind):
+        try:
+            results[kind] = jobs[kind]()
+        except OSError as e:
+            log(f"  {kind} discovery failed: {e}")
+
+    threads = [threading.Thread(target=run, args=(k,), daemon=True)
+               for k in jobs if via in ("auto", k)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout + 10)
+    return merge_targets(results["dlna"], results["cast"], via)
+
+
+def make_launcher(target):
+    if target.kind == "cast":
+        return CastLauncher(target.ip, target.port or 8009)
+    return DlnaLauncher(target.control_url)
 
 
 def choose_audio(args, devices):
@@ -37,6 +64,8 @@ def choose_audio(args, devices):
 def main(argv=None):
     p = argparse.ArgumentParser(prog="tvcast", description=__doc__)
     p.add_argument("--to", metavar="IP", help="TV address (skip auto-pick)")
+    p.add_argument("--via", choices=["auto", "dlna", "cast"], default="auto",
+                   help="how to reach the TV (default auto: DLNA if it speaks it, else Google Cast)")
     p.add_argument("--audio", default="auto",
                    help="auto | sck | none | substring of an audio device name (default auto: "
                         "the ScreenCaptureKit helper, else BlackHole, else video only)")
@@ -45,7 +74,7 @@ def main(argv=None):
     p.add_argument("--bitrate", default="3M",
                    help="video bitrate, also the burst cap (default 3M; try 2M on busy Wi-Fi)")
     p.add_argument("--port", type=int, default=8090)
-    p.add_argument("--timeout", type=float, default=4.0, help="SSDP discovery seconds")
+    p.add_argument("--timeout", type=float, default=4.0, help="discovery seconds (SSDP and mDNS)")
     p.add_argument("--nudge", nargs="?", type=int, const=240, default=0, metavar="SECONDS",
                    help="experimental: every SECONDS (default 240) send a harmless DLNA command "
                         "to try to keep the TV awake. Prefer turning off the TV's screensaver.")
@@ -71,16 +100,18 @@ def main(argv=None):
             "terminal in System Settings > Privacy & Security, then retry.")
         return 2
 
-    log(f"→ looking for DLNA renderers ({args.timeout:.0f}s)…")
+    log(f"→ looking for TVs ({args.timeout:.0f}s)…")
     try:
-        target = select_target(discovery.find_renderers(args.timeout), args.to)
+        target = select_target(find_targets(args.timeout, args.via), args.to)
     except SelectionError as e:
         log(str(e))
         return 1
-    log(f"→ target: {target.name} at {target.ip}")
+    launcher = make_launcher(target)
+    log(f"→ target: {target.name} at {target.ip} via {launcher.name}")
 
     w, h = QUALITY[args.quality]
-    spec = ff.VideoSpec(width=w, height=h, fps=args.fps, bitrate=args.bitrate)
+    spec = ff.VideoSpec(width=w, height=h, fps=args.fps, bitrate=args.bitrate,
+                        container=launcher.container)
     factory = None
     streaming_audio = False
     if args.audio in ("auto", "sck"):
@@ -99,7 +130,8 @@ def main(argv=None):
         streaming_audio = audio_idx is not None
     log(f"→ capture: {factory.description}")
 
-    server = StreamServer(factory, port=args.port, log=lambda m: log(f"  http: {m}"))
+    server = StreamServer(factory, port=args.port, log=lambda m: log(f"  http: {m}"),
+                          container=spec.container)
     try:
         port = server.start()
     except OSError as e:
@@ -121,13 +153,12 @@ def main(argv=None):
     else:
         log("→ asking the TV to play (Ctrl-C to stop)")
 
-    session = Session(DlnaLauncher(target.control_url), server, url, log, stop,
-                      nudge_interval=args.nudge)
+    session = Session(launcher, server, url, log, stop, nudge_interval=args.nudge)
     session.resync_event = resync
 
     def rediscover():
-        found = [t for t in discovery.find_renderers(args.timeout) if t.ip == target.ip]
-        return DlnaLauncher(found[0].control_url) if found else None
+        found = [t for t in find_targets(args.timeout, target.kind) if t.ip == target.ip]
+        return make_launcher(found[0]) if found else None
 
     session.rediscover = rediscover
     with macaudio.MutedWhileCasting(enabled=streaming_audio and not args.keep_mac_audio, log=log):

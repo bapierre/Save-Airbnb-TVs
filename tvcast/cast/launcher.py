@@ -1,26 +1,41 @@
-"""Tell a TV to play a URL. The MVP ships the DLNA AVTransport launcher.
+"""Tell a TV to play a URL. Ships DLNA AVTransport and Google Cast launchers.
 
-A launcher has three methods: play(url, title), stop(), state(). Future transports
-(Cast, Roku ECP, ADB intents) implement the same three.
+A launcher has three methods: play(url, title), stop(), state(), plus a `container`
+attribute naming the stream format its TVs decode ("mpegts" or "mp4"). Future transports
+(Roku ECP, ADB intents) implement the same.
 
 XML note: responses are parsed with the stdlib ElementTree. They come from a device on
 the LAN that we chose to talk to, and expat does not resolve external entities, so the
 usual XXE concern does not apply; a hostile renderer could at worst waste our CPU.
 """
 import re
+import socket
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
+from . import castv2
+
 SERVICE_NS = "urn:schemas-upnp-org:service:{service}:1"
 STATES = {"PLAYING", "STOPPED", "TRANSITIONING", "PAUSED_PLAYBACK", "NO_MEDIA_PRESENT"}
 
 
-class UpnpError(Exception):
+class LauncherError(Exception):
+    """The TV refused or could not be reached. `code` is None when it was unreachable."""
+
+    def __init__(self, code, description):
+        super().__init__(f"{code}: {description}" if code else description)
+        self.code, self.description = code, description
+
+
+class UpnpError(LauncherError):
     def __init__(self, code, description, http_status=None):
-        super().__init__(f"UPnP error {code}: {description}" if code else description)
-        self.code, self.description, self.http_status = code, description, http_status
+        super().__init__(code, description)
+        if code:
+            self.args = (f"UPnP error {code}: {description}",)
+        self.http_status = http_status
 
 
 def soap_envelope(service, action, args):
@@ -95,6 +110,7 @@ class SoapClient:
 
 class DlnaLauncher:
     name = "dlna"
+    container = "mpegts"
 
     def __init__(self, control_url, client=None):
         self.control_url = control_url
@@ -133,3 +149,123 @@ class DlnaLauncher:
             return self._avt("GetPositionInfo").get("RelTime", "?")
         except UpnpError:
             return "?"
+
+
+CAST_STATES = {"PLAYING": "PLAYING", "BUFFERING": "TRANSITIONING", "LOADING": "TRANSITIONING",
+               "PAUSED": "PAUSED_PLAYBACK", "IDLE": "STOPPED"}
+
+
+class CastLauncher:
+    """Google Cast: launch the Default Media Receiver and LOAD our URL as a LIVE stream.
+
+    Each call opens a fresh TLS connection and closes it again. The receiver keeps
+    playing after we hang up, so nothing has to keep a socket alive between polls.
+    """
+
+    name = "cast"
+    container = "mp4"
+
+    def __init__(self, host, port=castv2.CAST_PORT, connect=None, timeout=15.0):
+        self.host, self.port, self.timeout = host, port, timeout
+        self._connect = connect or (lambda h, p: castv2.connect(h, p))
+        self.control_url = f"cast://{host}:{port}"
+
+    def _open(self):
+        try:
+            ch = self._connect(self.host, self.port)
+        except OSError as e:
+            raise LauncherError(None, f"cannot reach Cast device {self.host}:{self.port}: {e}")
+        ch.send("receiver-0", castv2.NS_CONNECTION, {"type": "CONNECT"})
+        return ch
+
+    def _await(self, ch, want, what):
+        deadline = time.monotonic() + self.timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            msg = ch.recv(max(0.0, remaining)) if remaining > 0 else None
+            if msg is None:
+                raise LauncherError("TIMEOUT", f"no {what} from the TV within {self.timeout:.0f} s")
+            result = want(msg)
+            if result is not None:
+                return result
+
+    @staticmethod
+    def _media_app(msg):
+        """The Default Media Receiver entry in a RECEIVER_STATUS, or False if absent."""
+        p = msg["payload"]
+        if p.get("type") != "RECEIVER_STATUS":
+            return None
+        for app in p.get("status", {}).get("applications", []) or []:
+            if app.get("appId") == castv2.DEFAULT_MEDIA_RECEIVER and app.get("transportId"):
+                return app
+        return False
+
+    def _call(self, fn):
+        ch = self._open()
+        try:
+            return fn(ch)
+        except (OSError, ConnectionError, socket.timeout) as e:
+            raise LauncherError(None, f"lost the Cast connection to {self.host}: {e}")
+        finally:
+            ch.close()
+
+    def play(self, url, title="Mac screen"):
+        mime = "video/mp4" if self.container == "mp4" else "video/mp2t"
+
+        def run(ch):
+            ch.send("receiver-0", castv2.NS_RECEIVER,
+                    {"type": "LAUNCH", "appId": castv2.DEFAULT_MEDIA_RECEIVER})
+            app = self._await(ch, lambda m: self._media_app(m) or None, "receiver launch")
+            transport = app["transportId"]
+            ch.send(transport, castv2.NS_CONNECTION, {"type": "CONNECT"})
+            ch.send(transport, castv2.NS_MEDIA, {
+                "type": "LOAD", "autoplay": True, "currentTime": 0,
+                "media": {"contentId": url, "contentType": mime, "streamType": "LIVE",
+                          "metadata": {"metadataType": 0, "title": title}}})
+
+            def loaded(m):
+                if m["namespace"] != castv2.NS_MEDIA:
+                    return None
+                t = m["payload"].get("type")
+                if t == "MEDIA_STATUS":
+                    return True
+                if t in ("LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST"):
+                    raise LauncherError(t, f"the TV's media receiver rejected {url}")
+                return None
+            self._await(ch, loaded, "media status after LOAD")
+        self._call(run)
+
+    def stop(self):
+        def run(ch):
+            ch.send("receiver-0", castv2.NS_RECEIVER, {"type": "GET_STATUS"})
+            app = self._await(ch, self._media_app, "receiver status")
+            if app:
+                ch.send("receiver-0", castv2.NS_RECEIVER,
+                        {"type": "STOP", "sessionId": app.get("sessionId")})
+        self._call(run)
+
+    def state(self):
+        def run(ch):
+            ch.send("receiver-0", castv2.NS_RECEIVER, {"type": "GET_STATUS"})
+            app = self._await(ch, self._media_app, "receiver status")
+            if not app:
+                return "STOPPED"
+            transport = app["transportId"]
+            ch.send(transport, castv2.NS_CONNECTION, {"type": "CONNECT"})
+            ch.send(transport, castv2.NS_MEDIA, {"type": "GET_STATUS"})
+
+            def status(m):
+                if m["namespace"] == castv2.NS_MEDIA and m["payload"].get("type") == "MEDIA_STATUS":
+                    return m["payload"].get("status") or []
+                return None
+            entries = self._await(ch, status, "media status")
+            if not entries:
+                return "STOPPED"
+            return CAST_STATES.get(entries[0].get("playerState"), "UNKNOWN")
+        try:
+            return self._call(run)
+        except LauncherError:
+            return "UNKNOWN"
+
+    def nudge(self):
+        """Cast receivers do not screensave while playing; nothing to do."""
