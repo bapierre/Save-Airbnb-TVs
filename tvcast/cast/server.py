@@ -5,6 +5,7 @@ GET. It is happy with HTTP/1.0 framing, no Content-Length, no Range support, as 
 as the DLNA transfer headers are present.
 """
 import http.server
+import secrets
 import socketserver
 import threading
 
@@ -42,7 +43,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def _wanted(self):
-        return self.path.split("?")[0] == self.server.path
+        allowed = self.server.allowed_clients
+        if allowed and self.client_address[0] not in allowed:
+            if self.server.log:
+                self.server.log(f"refused {self.client_address[0]}: not the TV")
+            return False
+        got = self.path.split("?")[0].encode("utf-8", "replace")
+        return secrets.compare_digest(got, self.server.path.encode("ascii"))
 
     def do_HEAD(self):
         self._record()
@@ -80,11 +87,21 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 class StreamServer:
-    def __init__(self, capture_factory, host="0.0.0.0", port=0, log=None, container="mpegts"):
+    """Serves the live screen at /<token>/screen.<ext> and 404s everything else.
+
+    The token is 128 random bits per server, so a neighbour on the same Wi-Fi cannot
+    guess the URL. Bind `host` to the interface that reaches the TV (not 0.0.0.0), and
+    pass `allowed_clients={tv_ip}` to refuse every other address.
+    """
+
+    def __init__(self, capture_factory, host="127.0.0.1", port=0, log=None, container="mpegts",
+                 token=None, allowed_clients=None):
         self.capture_factory = capture_factory
-        self.path = "/screen." + CONTAINERS[container]["ext"]
+        self.token = token or secrets.token_urlsafe(16)
+        self.path = f"/{self.token}/screen." + CONTAINERS[container]["ext"]
         self.content_type = CONTAINERS[container]["mime"]
         self.host, self.port, self.log = host, port, log
+        self.allowed_clients = frozenset(allowed_clients or ())
         self.requests = []
         self._srv = None
         self._thread = None
@@ -96,6 +113,7 @@ class StreamServer:
         self._srv.log = self.log
         self._srv.path = self.path
         self._srv.content_type = self.content_type
+        self._srv.allowed_clients = self.allowed_clients
         self.port = self._srv.server_address[1]
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
         self._thread.start()

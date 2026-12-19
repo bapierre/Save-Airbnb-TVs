@@ -141,6 +141,29 @@ class TestSsdpDescription(unittest.TestCase):
             self.assertIsNone(ssdp.fetch_description("http://192.0.2.1/y.xml"))
 
 
+class TestLocationScheme(unittest.TestCase):
+    """SSDP LOCATION comes from any host on the LAN; only http(s) may reach urlopen."""
+
+    BAD = ("file:///etc/passwd", "ftp://192.168.0.1/desc.xml", "data:text/xml,<root/>",
+           "/desc.xml", "http:///nohost", "")
+
+    def test_fetch_description_rejects_non_http(self):
+        with mock.patch("urllib.request.urlopen") as m:
+            for loc in self.BAD:
+                self.assertIsNone(ssdp.fetch_description(loc), loc)
+            m.assert_not_called()
+
+    def test_http_get_rejects_non_http(self):
+        with mock.patch("urllib.request.urlopen") as m:
+            for loc in self.BAD:
+                self.assertIsNone(hosts.http_get(loc), loc)
+            m.assert_not_called()
+
+    def test_https_is_allowed(self):
+        self.assertTrue(ssdp.is_http_url("https://192.168.0.1:8443/d.xml"))
+        self.assertTrue(ssdp.is_http_url("HTTP://192.168.0.1/d.xml"))
+
+
 # ---------------------------------------------------------------- ARP
 
 REAL_ARP = """? (169.254.169.254) at (incomplete) on en0 [ethernet]
