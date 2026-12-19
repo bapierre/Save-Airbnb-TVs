@@ -83,8 +83,20 @@ def _strip_ns(tag):
     return tag.split("}", 1)[-1] if "}" in tag else tag
 
 
+def is_http_url(url):
+    """True only for http(s) URLs with a host. SSDP LOCATION is attacker-controlled
+    (any LAN host can answer M-SEARCH), so never hand urlopen file:, ftp: or data:."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+
+
 def fetch_description(location, timeout=4.0):
     """Fetch and parse a UPnP device description XML."""
+    if not is_http_url(location):
+        return None
     try:
         req = urllib.request.Request(location, headers={"User-Agent": "tvprobe/0.1"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:

@@ -130,14 +130,17 @@ def main(argv=None):
         streaming_audio = audio_idx is not None
     log(f"→ capture: {factory.description}")
 
-    server = StreamServer(factory, port=args.port, log=lambda m: log(f"  http: {m}"),
-                          container=spec.container)
+    local_ip = discovery.local_ip_for(target.ip)
+    # Listen only on the interface that reaches the TV, only for the TV, at a secret path.
+    server = StreamServer(factory, host=local_ip, port=args.port,
+                          log=lambda m: log(f"  http: {m}"), container=spec.container,
+                          allowed_clients={target.ip})
     try:
         port = server.start()
     except OSError as e:
         log(f"cannot listen on port {args.port}: {e}. Try --port 0 for any free port.")
         return 2
-    url = f"http://{discovery.local_ip_for(target.ip)}:{port}{server.path}"
+    url = f"http://{local_ip}:{port}{server.path}"
     log(f"→ serving {url}")
 
     stop = threading.Event()
