@@ -11,8 +11,10 @@ permissions:
 jobs:
   unit:
     strategy:
+      fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # ubuntu-latest (26.04) has no Python 3.9 build; 24.04 still does.
+        os: [macos-latest, ubuntu-24.04]
         python: ["3.9", "3.12"]
     runs-on: ${{ matrix.os }}
     steps:
