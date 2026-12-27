@@ -84,7 +84,7 @@ public func runServerSelfTest() -> Int {
     var body: Data?
     var contentType: String?
     var transferMode: String?
-    var url = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/screen.ts")!)
+    var url = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(server.path)")!)
     url.timeoutInterval = 5
     URLSession.shared.dataTask(with: url) { data, resp, _ in
         body = data
@@ -110,6 +110,40 @@ public func runServerSelfTest() -> Int {
     }.resume()
     _ = sem2.wait(timeout: .now() + 6)
     check(status == 404, "server 404s unknown path")
+
+    func statusOf(_ urlString: String) -> Int {
+        let sem = DispatchSemaphore(value: 0)
+        var code = 0
+        URLSession.shared.dataTask(with: URL(string: urlString)!) { _, resp, _ in
+            code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 6)
+        return code
+    }
+
+    // The stream path carries a random 128-bit token; the old fixed path must not work.
+    check(server.token.count == 22, "token is 16 random bytes, base64url")
+    check(server.path == "/\(server.token)/screen.ts", "stream path carries the token")
+    check(StreamServer(makeSource: { FixedSource(payload) }).token != server.token,
+          "each server gets a fresh token")
+    let before = made.count
+    check(statusOf("http://127.0.0.1:\(port)/screen.ts") == 404, "server 404s the guessable /screen.ts")
+    check(statusOf("http://127.0.0.1:\(port)/\(server.token)") == 404, "server 404s the bare token")
+    check(made.count == before, "rejected requests start no capture")
+
+    // A server locked to the TV's address refuses everyone else, even with the right path.
+    let locked = StreamServer(makeSource: { let s = FixedSource(payload); made.append(s); return s },
+                              allowedClient: "192.0.2.7")
+    if let lockedPort = try? locked.start(port: 0) {
+        defer { locked.stop() }
+        let n = made.count
+        check(statusOf("http://127.0.0.1:\(lockedPort)\(locked.path)") == 404,
+              "server refuses clients other than the TV")
+        check(made.count == n, "refused client starts no capture")
+    } else {
+        check(false, "locked server did not start")
+    }
 
     print(failures == 0 ? "\nSERVER PASS" : "\n\(failures) SERVER FAILURE(S)")
     return failures

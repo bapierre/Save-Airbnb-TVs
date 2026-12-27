@@ -51,9 +51,11 @@ def main():
         devices = ff.list_devices(ffmpeg)
         factory = capture.make_avfoundation_factory(ffmpeg, ff.screen_index(devices), None, spec)
 
-    server = StreamServer(factory, port=args.port, log=lambda m: print("  http:", m))
+    local_ip = discovery.local_ip_for(args.to)
+    server = StreamServer(factory, host=local_ip, port=args.port, allowed_clients={args.to},
+                          log=lambda m: print("  http:", m))
     port = server.start()
-    url = f"http://{discovery.local_ip_for(args.to)}:{port}{server.path}"
+    url = f"http://{local_ip}:{port}{server.path}"
     print("serving", url)
 
     stop = threading.Event()

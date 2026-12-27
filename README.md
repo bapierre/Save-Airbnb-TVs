@@ -11,7 +11,7 @@ $ tvcast
 → looking for TVs (4s)…
 → target: HiDPTAndroid Hi3751V350_DMR at 192.168.1.42 via dlna
 → capture: ScreenCaptureKit 1108x720 with system audio
-→ serving http://192.168.1.10:8090/screen.ts
+→ serving http://192.168.1.10:8090/Hk3x…Q9/screen.ts
 → asking the TV to play (Ctrl-C to stop)
 TV: PLAYING
 ```
@@ -109,8 +109,10 @@ Old smart TVs cannot accept a screen stream pushed at them, but almost all of th
    (no virtual audio driver) and feeds ffmpeg, which encodes with the hardware
    VideoToolbox H.264 encoder and AAC into MPEG-TS for DLNA, or fragmented MP4 for Cast
    (Cast's Chrome-based receiver refuses raw MPEG-TS).
-3. **Serve.** A tiny HTTP server on the Mac streams it (`/screen.ts` or `/screen.mp4`).
-   It answers the TV's `HEAD` request and sends the DLNA transfer headers real TVs insist on.
+3. **Serve.** A tiny HTTP server on the Mac streams it at `/<token>/screen.ts` (or
+   `.mp4`). The token is 128 random bits per run, the server listens only on the
+   interface that reaches the TV, and it answers only the TV's address; anything else
+   gets a 404, so other guests on the Wi-Fi cannot watch. It answers the TV's `HEAD` request and sends the DLNA transfer headers real TVs insist on.
 4. **Launch.** DLNA: `SetAVTransportURI` plus `Play`. Google Cast: a TLS connection to
    port 8009 launches Google's Default Media Receiver and `LOAD`s the URL as a live
    stream. Either way, the TV fetches the stream itself.

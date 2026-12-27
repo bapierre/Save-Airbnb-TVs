@@ -188,6 +188,9 @@ def scan_ports(ip, ports=None, timeout=1.0, workers=32):
 
 
 def http_get(url, timeout=3.0, limit=100000):
+    from .ssdp import is_http_url  # local import: ssdp is the owner of LOCATION handling
+    if not is_http_url(url):
+        return None
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "tvprobe/0.1"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:

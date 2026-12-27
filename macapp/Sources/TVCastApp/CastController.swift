@@ -78,11 +78,12 @@ final class CastController: ObservableObject {
         let d = CGMainDisplayID()
         let size = fitSize(displayW: CGDisplayPixelsWide(d), displayH: CGDisplayPixelsHigh(d),
                            maxW: spec.width, maxH: spec.height)
+        // Listen only on the interface that reaches the TV, only for the TV, at a secret path.
         let server = StreamServer(makeSource: {
             let s = ScreenCaptureSource(ffmpegPath: ffmpeg, spec: spec, captureSize: size)
             try? s.start()
             return s
-        })
+        }, bindAddress: myIP, allowedClient: target.ip)
         self.server = server
 
         // Mute the Mac speakers so the show does not play twice.

@@ -10,12 +10,20 @@ public protocol MediaSource: AnyObject {
 /// Serves a live MPEG-TS stream to a DLNA renderer. The TV sends HEAD, then a ranged GET;
 /// it tolerates no Content-Length and no range support as long as the DLNA transfer headers
 /// are present. Each GET spawns a fresh MediaSource via the factory.
+///
+/// The stream lives at `/<token>/screen.ts`, where the token is 128 random bits per server,
+/// so a neighbour on the same Wi-Fi cannot guess the URL; every other path is a 404. Pass
+/// `bindAddress` (the interface that reaches the TV) to avoid listening on all interfaces,
+/// and `allowedClient` (the TV's IP) to refuse every other address.
 public final class StreamServer {
-    public let path = "/screen.ts"
+    public let token: String
+    public var path: String { "/\(token)/screen.ts" }
     public private(set) var port: UInt16 = 0
 
     private let makeSource: () -> MediaSource
     private let log: (String) -> Void
+    private let bindAddress: String
+    private let allowedClient: String?
     private var listenFD: Int32 = -1
     private var accepting = false
     private let chunk = 188 * 64
@@ -26,9 +34,27 @@ public final class StreamServer {
         "Accept-Ranges": "none",
     ]
 
-    public init(makeSource: @escaping () -> MediaSource, log: @escaping (String) -> Void = { _ in }) {
+    public init(makeSource: @escaping () -> MediaSource,
+                bindAddress: String = "127.0.0.1",
+                allowedClient: String? = nil,
+                token: String = StreamServer.randomToken(),
+                log: @escaping (String) -> Void = { _ in }) {
         self.makeSource = makeSource
+        self.bindAddress = bindAddress
+        self.allowedClient = allowedClient
+        self.token = token
         self.log = log
+    }
+
+    /// 16 bytes from the system CSPRNG, base64url without padding (22 characters).
+    public static func randomToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        var rng = SystemRandomNumberGenerator()
+        for i in bytes.indices { bytes[i] = rng.next() }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 
     /// Bind and start accepting. Returns the bound port (pass port 0 for any free port).
@@ -41,7 +67,9 @@ public final class StreamServer {
 
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_addr.s_addr = INADDR_ANY  // 0.0.0.0
+        guard inet_pton(AF_INET, bindAddress, &addr.sin_addr) == 1 else {
+            close(fd); throw ServerError.bind
+        }
         addr.sin_port = requested.bigEndian
         let bound = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -71,21 +99,31 @@ public final class StreamServer {
 
     private func acceptLoop(_ fd: Int32) {
         while accepting {
-            let client = accept(fd, nil, nil)
+            var peer = sockaddr_in()
+            var peerLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let client = withUnsafeMutablePointer(to: &peer) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(fd, $0, &peerLen) }
+            }
             if client < 0 { break }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            inet_ntop(AF_INET, &peer.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN))
+            let peerIP = String(cString: buf)
             // A disconnected TV must not raise SIGPIPE and kill the app when we write.
             var on: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-            Thread.detachNewThread { [weak self] in self?.handle(client) }
+            Thread.detachNewThread { [weak self] in self?.handle(client, from: peerIP) }
         }
     }
 
-    private func handle(_ client: Int32) {
+    private func handle(_ client: Int32, from peerIP: String) {
         defer { close(client) }
         guard let request = readRequestLine(client) else { return }
         let (method, target) = request
-        let wantsStream = target.split(separator: "?").first.map(String.init) == path
-        log("\(method) \(target)")
+        let clientOK = allowedClient == nil || allowedClient == peerIP
+        if !clientOK { log("refused \(peerIP): not the TV") }
+        let wantsStream = clientOK
+            && Self.constantTimeEqual(target.split(separator: "?").first.map(String.init) ?? "", path)
+        log("\(peerIP) \(method) \(target)")
 
         if !wantsStream {
             send(client, "HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\n")
@@ -107,6 +145,14 @@ public final class StreamServer {
         }
         source.stop()
         log("client disconnected after \(sent) bytes")
+    }
+
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        var diff: UInt8 = 0
+        for i in x.indices { diff |= x[i] ^ y[i] }
+        return diff == 0
     }
 
     private func readRequestLine(_ client: Int32) -> (String, String)? {
